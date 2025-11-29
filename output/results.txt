@@ -1,0 +1,4 @@
+Heap	Nodes	Edges	Ins_avg(μs)	Ext_avg(μs)	Dec_avg(μs)	Total_ms	HeapSize	Mem(MB)	Height
+binary	1185464	2428866	0.121	0.989	1.238	3674.000	0	36.522	0
+fibonacci	1185464	2428866	0.000	0.000	0.000	11.480	0	0.000	0
+hollow	1185464	2428866	0.000	0.000	0.000	11.639	0	0.000	0
