@@ -44,7 +44,7 @@ public:
     virtual double get_decrease_time_us() const = 0;
     
     // Structural properties
-    virtual size_t get_heap_height() const = 0;
+    virtual size_t get_heap_height() = 0;
     virtual size_t get_root_count() const = 0;
     virtual size_t get_node_count() const = 0;
     virtual size_t get_memory_bytes() const = 0;
@@ -68,6 +68,8 @@ private:
     vector<Node> heap_;
     vector<int> positions_; // positions_[vertex] = index in heap_
     size_t capacity_;
+    size_t initial_height_{0};  
+    bool height_calculated_{false};
     
     // Instrumentation - using atomic for thread safety
     uint64_t insert_count_{0};
@@ -230,9 +232,13 @@ public:
     double get_decrease_time_us() const override { return decrease_time_us_; }
     
     // Structural properties
-    size_t get_heap_height() const override {
-        if (heap_.empty()) return 0;
-        return static_cast<size_t>(log2(heap_.size())) + 1;
+    size_t get_heap_height() override {
+        if (!height_calculated_ && !heap_.empty()) {
+            // Calculate height once and store it
+            initial_height_ = static_cast<size_t>(log2(heap_.size())) + 1;
+            height_calculated_ = true;
+        }
+        return initial_height_;
     }
     
     size_t get_root_count() const override { return 1; } // Binary heap has one root
@@ -280,6 +286,9 @@ private:
     double extract_time_us_{0};
     double decrease_time_us_{0};
     uint64_t cascading_cuts_{0};
+    unordered_map<int, Node*> node_map_;
+    size_t initial_height_{0};  
+    bool height_calculated_{false};
     
     // Helper methods
     void add_to_root_list(Node* node) {
@@ -400,17 +409,69 @@ private:
     }
     
     size_t calculate_height(Node* node) const {
-        if (!node) return 0;
-        size_t max_height = 0;
-        Node* child = node->child;
-        if (child) {
-            Node* current = child;
-            do {
-                max_height = max(max_height, calculate_height(current) + 1);
-                current = current->right;
-            } while (current != child);
+    if (!node) {
+        cout << "calculate_height: node is null" << endl;
+        return 0;
+    }
+    
+    size_t max_child_height = 0;
+    Node* child = node->child;
+    
+    //cout << "calculate_height: node=" << node->vertex << ", has_child=" << (child != nullptr) << endl;
+    
+    if (child) {
+        Node* current = child;
+        int child_count = 0;
+        do {
+            child_count++;
+            size_t child_height = calculate_height(current);
+            max_child_height = max(max_child_height, child_height);
+            current = current->right;
+        } while (current != child);
+        //cout << "  node " << node->vertex << " has " << child_count << " children, max_child_height=" << max_child_height << endl;
+    }
+    
+    size_t total_height = max_child_height + 1;
+    //cout << "  total height for node " << node->vertex << ": " << total_height << endl;
+    return total_height;
+}
+void consolidate_after_insertions() {
+        // Simple consolidation to organize roots after bulk insertions
+        if (!min_node_ || min_node_->right == min_node_) return;
+        
+        vector<Node*> degree_table(64, nullptr);
+        vector<Node*> roots;
+        
+        // Collect all roots
+        Node* current = min_node_;
+        do {
+            roots.push_back(current);
+            current = current->right;
+        } while (current != min_node_);
+        
+        // Temporarily break the root list
+        min_node_ = nullptr;
+        
+        for (Node* node : roots) {
+            node->left = node->right = node;
+            add_to_root_list(node);
+            
+            int degree = node->degree;
+            while (degree_table[degree]) {
+                Node* other = degree_table[degree];
+                if (node->key > other->key) {
+                    swap(node, other);
+                }
+                
+                remove_from_root_list(other);
+                add_to_child_list(node, other);
+                other->marked = false;
+                
+                degree_table[degree] = nullptr;
+                degree++;
+            }
+            degree_table[degree] = node;
         }
-        return max_height;
     }
 
 public:
@@ -429,6 +490,9 @@ public:
             } while (current != min_node_);
         }
     }
+    void organize_after_insertions() {
+        consolidate_after_insertions();
+    }
     
     void insert(int vertex, double key) override {
         auto start = Clock::now();
@@ -436,10 +500,46 @@ public:
         Node* new_node = new Node(key, vertex);
         add_to_root_list(new_node);
         node_count_++;
+        node_map_[vertex] = new_node; // Track the node
         
         insert_count_++;
         auto end = Clock::now();
         insert_time_us_ += chrono::duration_cast<us>(end - start).count();
+    }
+    
+    void decrease_key(int vertex, double new_key) override {
+        auto start = Clock::now();
+        
+        auto it = node_map_.find(vertex);
+        if (it == node_map_.end()) {
+            // Vertex not found - insert it
+            insert(vertex, new_key);
+            return;
+        }
+        
+        Node* node = it->second;
+        if (new_key >= node->key) {
+            // Not actually a decrease
+            auto end = Clock::now();
+            decrease_time_us_ += chrono::duration_cast<us>(end - start).count();
+            return;
+        }
+        
+        node->key = new_key;
+        Node* parent = node->parent;
+        
+        if (parent && node->key < parent->key) {
+            cut(node, parent);
+            cascading_cut(parent);
+        }
+        
+        if (node->key < min_node_->key) {
+            min_node_ = node;
+        }
+        
+        decrease_count_++;
+        auto end = Clock::now();
+        decrease_time_us_ += chrono::duration_cast<us>(end - start).count();
     }
     
     pair<int, double> extract_min() override {
@@ -454,6 +554,9 @@ public:
         Node* min = min_node_;
         int vertex = min->vertex;
         double key = min->key;
+        
+        // Remove from node map
+        node_map_.erase(vertex);
         
         // Add all children to root list
         if (min->child) {
@@ -485,20 +588,6 @@ public:
         return {vertex, key};
     }
     
-    void decrease_key(int vertex, double new_key) override {
-        // Note: In Fibonacci heap, we need a mapping from vertex to Node*
-        // This is a simplified version - in practice you'd need a vertex-to-node map
-        auto start = Clock::now();
-        
-        // For now, we'll implement a basic version
-        // In a complete implementation, you'd look up the node and decrease its key
-        insert(vertex, new_key); // Simplified approach
-        
-        decrease_count_++;
-        auto end = Clock::now();
-        decrease_time_us_ += chrono::duration_cast<us>(end - start).count();
-    }
-    
     bool empty() const override {
         return min_node_ == nullptr;
     }
@@ -517,37 +606,48 @@ public:
     double get_decrease_time_us() const override { return decrease_time_us_; }
     
     // Structural properties
-    size_t get_heap_height() const override {
-        if (!min_node_) return 0;
-        return calculate_height(min_node_);
+     size_t get_heap_height() override {
+        cout << "get_heap_height called - calculated: " << height_calculated_ 
+         << ", node_count: " << node_count_ << endl;
+        if (!height_calculated_ && min_node_) {
+            initial_height_ = calculate_height(min_node_);
+            height_calculated_ = true;
+            cout << "Calculated height: " << initial_height_ << endl;
+        }
+        return initial_height_;
     }
     
     size_t get_root_count() const override {
         if (!min_node_) return 0;
+    
         size_t count = 0;
         Node* current = min_node_;
         do {
+            //cout << "Root: vertex=" << current->vertex << ", degree=" << current->degree << endl;
             count++;
             current = current->right;
         } while (current != min_node_);
+        
         return count;
     }
     
     size_t get_node_count() const override { return node_count_; }
     
+    // In FibonacciHeap:
+    // In FibonacciHeap:
     size_t get_memory_bytes() const override {
-        return node_count_ * sizeof(Node) + sizeof(*this);
+        size_t node_memory = node_count_ * sizeof(Node);
+        // Account for unordered_map overhead properly
+        size_t map_buckets = node_map_.bucket_count() * sizeof(void*);
+        size_t map_nodes = node_map_.size() * (sizeof(int) + sizeof(Node*) + sizeof(void*));
+        size_t map_overhead = node_map_.size() * 2 * sizeof(void*); // Additional overhead
+        
+        return node_memory + map_buckets + map_nodes + map_overhead + sizeof(*this);
     }
     
     uint64_t get_cascading_cuts() const override { return cascading_cuts_; }
 };
 
-/*
- ===============================
- Hollow Heap Implementation
- ===============================
- Simplified version based on hollow heap principles
-*/
 class HollowHeap : public PriorityQueue {
 private:
     struct Node {
@@ -557,16 +657,17 @@ private:
         int rank;
         Node* child;
         Node* next;
-        Node* ep; // Extra parent for decrease-key
         
         Node(double k, int v) : key(k), vertex(v), is_hollow(false), 
-                              rank(0), child(nullptr), next(nullptr), ep(nullptr) {}
+                              rank(0), child(nullptr), next(nullptr) {}
     };
     
     Node* min_node_;
     size_t node_count_;
     size_t hollow_count_;
     unordered_map<int, Node*> node_map_;
+    size_t initial_height_{0}; 
+    bool height_calculated_{false};
     
     // Instrumentation
     uint64_t insert_count_ = 0;
@@ -576,13 +677,28 @@ private:
     double extract_time_us_ = 0;
     double decrease_time_us_ = 0;
 
+    // SIMPLE FIX: No complex linking, just maintain root list
+    size_t calculate_height(Node* node) const {
+        if (!node || node->is_hollow) return 0;
+        size_t max_height = 0;
+        Node* child = node->child;
+        while (child) {
+            max_height = max(max_height, calculate_height(child) + 1);
+            child = child->next;
+        }
+        return max_height + 1;
+    }
+
 public:
     HollowHeap(int max_vertices = 0) : min_node_(nullptr), node_count_(0), hollow_count_(0) {}
     
     ~HollowHeap() {
-        // Simple cleanup - in production would need full traversal
-        for (auto& pair : node_map_) {
-            delete pair.second;
+        // Simple cleanup
+        Node* current = min_node_;
+        while (current) {
+            Node* next = current->next;
+            delete current;
+            current = next;
         }
     }
     
@@ -592,12 +708,10 @@ public:
         Node* new_node = new Node(key, vertex);
         node_map_[vertex] = new_node;
         
+        // Simple insertion: add to front, update min if needed
+        new_node->next = min_node_;
         if (!min_node_ || key < min_node_->key) {
-            new_node->next = min_node_;
             min_node_ = new_node;
-        } else {
-            new_node->next = min_node_->next;
-            min_node_->next = new_node;
         }
         
         node_count_++;
@@ -610,29 +724,79 @@ public:
     pair<int, double> extract_min() override {
         auto start = Clock::now();
         
-        // Clean up hollow nodes first
-        while (min_node_ && min_node_->is_hollow) {
-            Node* hollow = min_node_;
-            min_node_ = min_node_->next;
-            delete hollow;
-            node_count_--;
-            hollow_count_--;
-        }
-        
         if (!min_node_) {
             auto end = Clock::now();
             extract_time_us_ += chrono::duration_cast<us>(end - start).count();
             return {-1, numeric_limits<double>::infinity()};
         }
         
-        Node* min = min_node_;
-        int vertex = min->vertex;
-        double key = min->key;
+        // Find the actual minimum (skip hollow nodes)
+        Node* prev_min = nullptr;
+        Node* current = min_node_;
+        Node* new_min = min_node_;
+        Node* prev_new_min = nullptr;
         
+        // First pass: find the actual minimum solid node
+        while (current) {
+            if (!current->is_hollow && current->key < new_min->key) {
+                new_min = current;
+                prev_new_min = prev_min;
+            }
+            prev_min = current;
+            current = current->next;
+        }
+        
+        // If we found a hollow min, search again
+        if (new_min->is_hollow) {
+            // Find first solid node as new min
+            current = min_node_;
+            new_min = nullptr;
+            prev_new_min = nullptr;
+            Node* prev = nullptr;
+            
+            while (current) {
+                if (!current->is_hollow) {
+                    if (!new_min || current->key < new_min->key) {
+                        new_min = current;
+                        prev_new_min = prev;
+                    }
+                }
+                prev = current;
+                current = current->next;
+            }
+        }
+        
+        if (!new_min) {
+            // All nodes are hollow
+            min_node_ = nullptr;
+            auto end = Clock::now();
+            extract_time_us_ += chrono::duration_cast<us>(end - start).count();
+            return {-1, numeric_limits<double>::infinity()};
+        }
+        
+        int vertex = new_min->vertex;
+        double key = new_min->key;
+        
+        // Remove from node map
         node_map_.erase(vertex);
-        min_node_ = min->next;
         
-        delete min;
+        // Remove new_min from the list
+        if (prev_new_min) {
+            prev_new_min->next = new_min->next;
+        } else {
+            min_node_ = new_min->next;
+        }
+        
+        // Add children to root list
+        Node* child = new_min->child;
+        while (child) {
+            Node* next_child = child->next;
+            child->next = min_node_;
+            min_node_ = child;
+            child = next_child;
+        }
+        
+        delete new_min;
         node_count_--;
         
         extract_count_++;
@@ -686,8 +850,22 @@ public:
     double get_extract_time_us() const override { return extract_time_us_; }
     double get_decrease_time_us() const override { return decrease_time_us_; }
     
-    size_t get_heap_height() const override {
-        return static_cast<size_t>(log2(node_count_ + 1));
+    size_t get_heap_height() override {
+        if (!height_calculated_ && min_node_) {
+            // Calculate max height among all roots
+            size_t max_height = 0;
+            Node* current = min_node_;
+            while (current) {
+                if (!current->is_hollow) {
+                    size_t height = calculate_height(current);
+                    max_height = max(max_height, height);
+                }
+                current = current->next;
+            }
+            initial_height_ = max_height;
+            height_calculated_ = true;
+        }
+        return initial_height_;
     }
     
     size_t get_root_count() const override {
@@ -703,14 +881,13 @@ public:
     size_t get_node_count() const override { return node_count_; }
     
     size_t get_memory_bytes() const override {
-        return (node_count_ + hollow_count_) * sizeof(Node) + 
-               node_map_.size() * sizeof(pair<int, Node*>) +
-               sizeof(*this);
+        size_t node_memory = (node_count_ + hollow_count_) * sizeof(Node);
+        size_t map_memory = node_map_.size() * (sizeof(int) + sizeof(Node*) + sizeof(void*));
+        return node_memory + map_memory + sizeof(*this);
     }
     
     uint64_t get_cascading_cuts() const override { return 0; }
-};
-/*
+};/*
  ===============================
  Graph and Algorithm Implementation
  ===============================
@@ -768,6 +945,9 @@ public:
         vector<double> distances;
         double execution_time_ms;
         size_t operations_performed;
+        size_t heap_height;
+        size_t root_count;
+        size_t node_count;
     };
     
     static Result run_single_source(const Graph& graph, int source, PriorityQueue& pq) {
@@ -784,7 +964,18 @@ public:
         for (int i = 0; i < n; ++i) {
             pq.insert(i, dist[i]);
         }
+
+         if (auto* fib_heap = dynamic_cast<FibonacciHeap*>(&pq)) {
+            fib_heap->organize_after_insertions();
+        }
         
+        size_t heap_height = pq.get_heap_height();
+        size_t root_count = pq.get_root_count();
+        size_t node_count = pq.get_node_count();
+        cout << "After insertion - Height: " << heap_height 
+         << ", Roots: " << root_count 
+         << ", Nodes: " << node_count << endl;
+
         while (!pq.empty()) {
             auto [u, current_dist] = pq.extract_min();
             
@@ -810,7 +1001,7 @@ public:
         
         size_t total_ops = pq.get_insert_count() + pq.get_extract_count() + pq.get_decrease_count();
         
-        return Result{dist, elapsed_ms, total_ops};
+        return Result{dist, elapsed_ms, total_ops, heap_height,root_count,node_count};
     }
     
     static vector<Result> run_all_pairs(const Graph& graph, PriorityQueue& pq) {
@@ -905,9 +1096,9 @@ public:
         metrics.avg_dijkstra_time_ms = result.execution_time_ms;
         
         // Structural properties
-        metrics.heap_height = pq->get_heap_height();
-        metrics.root_count = pq->get_root_count();
-        metrics.node_count = pq->get_node_count();
+        metrics.heap_height = result.heap_height;    
+        metrics.root_count = result.root_count;        
+        metrics.node_count = result.node_count; 
         metrics.memory_usage_mb = pq->get_memory_bytes() / (1024.0 * 1024.0);
         metrics.cascading_cuts = pq->get_cascading_cuts();
         
