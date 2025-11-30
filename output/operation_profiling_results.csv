@@ -1,0 +1,3 @@
+Heap,Total_ms,Insert_avg_us,Extract_avg_us,Decrease_avg_us,Insert_count,Extract_count,Decrease_count
+binary,143,0.431895,1.56031,0.434692,37780,33426,19232
+fibonacci,173,0.115811,3.27024,0.0181205,47612,33426,11865

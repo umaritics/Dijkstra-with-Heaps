@@ -1,0 +1,4 @@
+Heap,Nodes,Edges,Insert_avg_us,Extract_avg_us,Decrease_avg_us,Total_runtime_ms,Heap_height,Root_count,Memory_MB,Cascading_cuts
+binary,1185464,2428866,0.0169444,0.352011,0.58701,3552,21,1,22.6111,0
+fibonacci,1185464,2428866,0.122468,4.64163,0.0492754,8157,21,9,11.041,397271
+hollow,1185464,2428866,0.420923,94881.3,0,721,2,1,54.2662,0
