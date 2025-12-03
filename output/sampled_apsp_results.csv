@@ -1,0 +1,4 @@
+Heap,Nodes,Edges,Sources_Processed,Total_Inserts,Total_Extracts,Total_Decreases,Avg_Insert_us,Avg_Extract_us,Avg_Decrease_us,Total_runtime_s,Avg_per_source_ms,Avg_Heap_Height,Avg_Root_Count,Avg_Node_Count,Memory_MB,Cascading_cuts
+binary,43620,91542,10,436200,436200,442951,0.0100275,0.528228,0.459177,1.386,133.4,16,1,43620,0.832108,0
+fibonacci,43620,91542,10,436200,436200,443044,0.245624,4.98459,0.0342765,3.335,328.7,16,7,43620,0.096344,0
+hollow,43620,91542,10,436200,1524,1673,0.239454,3.85499,0.169157,0.625,46.5,3,1,43620,0.0543747,0
